@@ -153,7 +153,7 @@ jobs:
         id: identity
         run: |
           ROOT="${{ steps.extract.outputs.project_root }}"
-          if grep -R --include='*.gradle' --include='*.gradle.kts' --include='AndroidManifest.xml' -E 'com\\.adzwan\\.iktalfamartmonitoring' "$ROOT" >/dev/null 2>&1; then
+          if grep -R --include='*.gradle' --include='*.gradle.kts' --include='AndroidManifest.xml' -F 'com.adzwan.iktalfamartmonitoring' "$ROOT" >/dev/null 2>&1; then
             echo "is_ikt=true" >> "$GITHUB_OUTPUT"
             echo "Monitoring IKT package detected; signing will run in isolated job."
           else
