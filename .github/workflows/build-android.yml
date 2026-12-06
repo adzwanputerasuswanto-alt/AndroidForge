@@ -115,12 +115,14 @@ jobs:
       build_succeeded: ${{ steps.build.outputs.build_succeeded }}
       apk_count: ${{ steps.collect.outputs.apk_count }}
       primary_apk_name: ${{ steps.collect.outputs.primary_apk_name }}
+      is_monitoring_ikt: ${{ steps.identity.outputs.is_ikt }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Python is already installed in the Docker image — but we still need
       # to install the project's specific Python deps (PyYAML).
@@ -148,6 +150,16 @@ jobs:
         id: extract
         run: python3 scripts/extract_zip.py --zip "${{ steps.acquire.outputs.zip_path }}"
 
+      - name: Identify Monitoring IKT package
+        id: identity
+        run: |
+          ROOT="${{ steps.extract.outputs.project_root }}"
+          if grep -R --include='*.gradle' --include='*.gradle.kts' --include='AndroidManifest.xml' -F 'com.adzwan.iktalfamartmonitoring' "$ROOT" >/dev/null 2>&1; then
+            echo "is_ikt=true" >> "$GITHUB_OUTPUT"
+            echo "Monitoring IKT package detected; signing will run in isolated job."
+          else
+            echo "is_ikt=false" >> "$GITHUB_OUTPUT"
+          fi
       # ---------------------------------------------------------------------
       # Step 3: Detect project (writes detection.json)
       # ---------------------------------------------------------------------
@@ -365,14 +377,24 @@ jobs:
       # ---------------------------------------------------------------------
       # Step 13: Upload APK artifact
       # ---------------------------------------------------------------------
-      - name: Upload APK artifact
-        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != ''
+      - name: Upload APK artifact (non-IKT projects)
+        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != '' && steps.identity.outputs.is_ikt != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: AndroidForge-APKs
           path: ${{ steps.collect.outputs.apk_directory }}/*.apk
           if-no-files-found: ignore
           retention-days: 30
+          compression-level: 0
+
+      - name: Upload unsigned APK for isolated IKT signing
+        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != '' && steps.identity.outputs.is_ikt == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Monitoring-IKT-Unsigned-Internal
+          path: ${{ steps.collect.outputs.apk_directory }}/*.apk
+          if-no-files-found: error
+          retention-days: 1
           compression-level: 0
 
       - name: Upload AAB artifact (if any)
@@ -397,7 +419,7 @@ jobs:
       # apt requires a GPG key that sometimes fails to import.
       # ---------------------------------------------------------------------
       - name: Publish APKs to output release
-        if: always() && steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != ''
+        if: always() && steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != '' && steps.identity.outputs.is_ikt != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -534,3 +556,82 @@ jobs:
         run: |
           echo "::error::Android build failed. See the diagnosis above and the AndroidForge-logs artifact."
           exit 1
+  sign-monitoring-ikt:
+    name: Sign Monitoring IKT APK (isolated)
+    needs: build
+    if: needs.build.outputs.is_monitoring_ikt == 'true' && needs.build.outputs.apk_count != '0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download unsigned APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Monitoring-IKT-Unsigned-Internal
+          path: unsigned
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "build-tools;35.0.0"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+      - name: Sign only the Monitoring IKT APK
+        env:
+          KEYSTORE_B64: ${{ secrets.MONITORING_IKT_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.MONITORING_IKT_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.MONITORING_IKT_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" || { echo "::error::Missing keystore secret"; exit 1; }
+          test -n "$STORE_PASSWORD" || { echo "::error::Missing store password secret"; exit 1; }
+          test -n "$KEY_PASSWORD" || { echo "::error::Missing key password secret"; exit 1; }
+          mkdir -p signed
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/monitoring-ikt.p12"
+          shopt -s globstar nullglob
+          MATCHED=0
+          for apk in unsigned/**/*.apk unsigned/*.apk; do
+            [ -f "$apk" ] || continue
+            PKG=$(aapt dump badging "$apk" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -1)
+            if [ "$PKG" = "com.adzwan.iktalfamartmonitoring" ]; then
+              MATCHED=$((MATCHED+1))
+              OUT="signed/$(basename "$apk")"
+              cp "$apk" "$OUT"
+              apksigner sign --ks "$RUNNER_TEMP/monitoring-ikt.p12" --ks-type PKCS12 --ks-key-alias monitoringikt --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$OUT.signed" "$OUT"
+              mv "$OUT.signed" "$OUT"
+              apksigner verify --verbose "$OUT"
+              aapt dump badging "$OUT" | grep -F "package: name='com.adzwan.iktalfamartmonitoring'" >/dev/null
+              echo "Signed and verified: $(basename "$OUT")"
+            fi
+          done
+          if [ "$MATCHED" -eq 0 ]; then
+            echo "::error::No matching Monitoring IKT APK found; refusing to publish unsigned APK."
+            exit 1
+          fi
+          CERT_INFO=$(keytool -list -v -keystore "$RUNNER_TEMP/monitoring-ikt.p12" -storetype PKCS12 -storepass "$STORE_PASSWORD" -alias monitoringikt)
+          printf '%s\n' "$CERT_INFO" | grep -F 'SHA256: 6D:E8:63:D6:B6:A6:89:37:9D:37:83:BE:D8:69:25:DD:FD:E3:91:D5:B9:55:4B:F3:B0:AD:8E:70:41:76:22:46' >/dev/null || { echo "::error::Signing keystore fingerprint mismatch"; exit 1; }
+          rm -f "$RUNNER_TEMP/monitoring-ikt.p12"
+
+      - name: Upload signed Monitoring IKT APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Monitoring-IKT-Signed-APK
+          path: signed/*.apk
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Publish signed APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="monitoring-ikt-signed-${{ github.run_id }}"
+          gh release create "$TAG" signed/*.apk --title "Monitoring IKT signed build #${{ github.run_number }}" --notes "Signed in isolated job using the permanent Monitoring IKT signing key."
