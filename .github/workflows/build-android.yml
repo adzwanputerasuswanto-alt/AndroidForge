@@ -571,6 +571,12 @@ jobs:
           name: Monitoring-IKT-Unsigned-Internal
           path: unsigned
 
+      - name: Set up Java 17 for signing tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Set up Android SDK tools
         uses: android-actions/setup-android@v3
 
