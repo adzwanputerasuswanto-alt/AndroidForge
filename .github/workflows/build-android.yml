@@ -122,6 +122,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # Python is already installed in the Docker image — but we still need
       # to install the project's specific Python deps (PyYAML).
@@ -613,7 +614,8 @@ jobs:
             echo "::error::No matching Monitoring IKT APK found; refusing to publish unsigned APK."
             exit 1
           fi
-          keytool -list -v -keystore "$RUNNER_TEMP/monitoring-ikt.p12" -storetype PKCS12 -storepass "$STORE_PASSWORD" -alias monitoringikt | grep -E 'SHA256:' || true
+          CERT_INFO=$(keytool -list -v -keystore "$RUNNER_TEMP/monitoring-ikt.p12" -storetype PKCS12 -storepass "$STORE_PASSWORD" -alias monitoringikt)
+          printf '%s\n' "$CERT_INFO" | grep -F 'SHA256: 6D:E8:63:D6:B6:A6:89:37:9D:37:83:BE:D8:69:25:DD:FD:E3:91:D5:B9:55:4B:F3:B0:AD:8E:70:41:76:22:46' >/dev/null || { echo "::error::Signing keystore fingerprint mismatch"; exit 1; }
           rm -f "$RUNNER_TEMP/monitoring-ikt.p12"
 
       - name: Upload signed Monitoring IKT APK
