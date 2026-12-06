@@ -376,14 +376,24 @@ jobs:
       # ---------------------------------------------------------------------
       # Step 13: Upload APK artifact
       # ---------------------------------------------------------------------
-      - name: Upload APK artifact
-        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != ''
+      - name: Upload APK artifact (non-IKT projects)
+        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != '' && steps.identity.outputs.is_ikt != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: AndroidForge-APKs
           path: ${{ steps.collect.outputs.apk_directory }}/*.apk
           if-no-files-found: ignore
           retention-days: 30
+          compression-level: 0
+
+      - name: Upload unsigned APK for isolated IKT signing
+        if: steps.collect.outputs.apk_count != '0' && steps.collect.outputs.apk_count != '' && steps.identity.outputs.is_ikt == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Monitoring-IKT-Unsigned-Internal
+          path: ${{ steps.collect.outputs.apk_directory }}/*.apk
+          if-no-files-found: error
+          retention-days: 1
           compression-level: 0
 
       - name: Upload AAB artifact (if any)
@@ -557,14 +567,18 @@ jobs:
       - name: Download unsigned APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: AndroidForge-APKs
+          name: Monitoring-IKT-Unsigned-Internal
           path: unsigned
 
       - name: Set up Android SDK tools
         uses: android-actions/setup-android@v3
 
       - name: Install Android build tools
-        run: sdkmanager "build-tools;35.0.0"
+        run: |
+          sdkmanager "build-tools;35.0.0"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
 
       - name: Sign only the Monitoring IKT APK
         env:
