@@ -642,4 +642,4 @@ jobs:
         run: |
           set -euo pipefail
           TAG="monitoring-ikt-signed-${{ github.run_id }}"
-          gh release create "$TAG" signed/*.apk --title "Monitoring IKT signed build #${{ github.run_number }}" --notes "Signed in isolated job using the permanent Monitoring IKT signing key."
+          gh release create "$TAG" signed/*.apk --repo "$GITHUB_REPOSITORY" --title "Monitoring IKT signed build #${{ github.run_number }}" --notes "Signed in isolated job using the permanent Monitoring IKT signing key."
